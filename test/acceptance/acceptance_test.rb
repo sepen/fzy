@@ -229,16 +229,16 @@ class FzyTest < Minitest::Test
   end
 
   def test_prompt_info
-    @tty = interactive_fzy(input: %w[foo bar baz], args: "--info=inline -l 2")
-    @tty.assert_matches "> < 3/3\nfoo\nbar"
+    @tty = interactive_fzy(input: %w[foo bar baz], args: "--info=inline -l 3")
+    @tty.assert_matches ">  < 3/3\nfoo\nbar\nbaz"
     @tty.send_keys("foo")
     @tty.assert_matches "> foo < 1/3\nfoo"
   end
 
   def test_prompt_info_tight_prompt
-    @tty = interactive_fzy(input: %w[a b], args: '--info=inline -p ">" -l 2')
+    @tty = interactive_fzy(input: %w[a b], args: '--info=inline -p ">" -l 3')
     @tty.send_keys("a")
-    @tty.assert_matches "> a < 2/2\na"
+    @tty.assert_matches ">a < 1/2\na"
   end
 
   def test_prompt
@@ -313,9 +313,15 @@ class FzyTest < Minitest::Test
     @tty = interactive_fzy(input: %w[foo bar], args: "-e foo", before: "before", after: "after")
     @tty.assert_matches "before\nfoo\nafter"
 
-    # BSD/macOS getopt keeps "=" in optarg for "-e=foo"; must still print matches.
+    # getopt keeps "=" in optarg for "-e=foo"; must still print matches.
     @tty = interactive_fzy(input: %w[foo bar], args: "-e=foo", before: "before", after: "after")
     @tty.assert_matches "before\nfoo\nafter"
+
+    # Anywhere else a leading "=" belongs to the query.
+    ["-e =foo", "--show-matches==foo"].each do |args|
+      @tty = interactive_fzy(input: %w[foo a=foo], args: args, before: "before", after: "after")
+      @tty.assert_matches "before\na=foo\nafter"
+    end
   end
 
   def test_moving_text_cursor
@@ -467,22 +473,27 @@ class FzyTest < Minitest::Test
   def test_long_strings
     ascii = "LongStringOfText" * 6
     unicode = "ＬｏｎｇＳｔｒｉｎｇＯｆＴｅｘｔ" * 3
-    cols = 80
-    budget = cols
-    cap = budget > 2 ? budget - 2 : 0
-    exp_ascii = ascii.length > budget ? (ascii.byteslice(0, cap) + "..") : ascii
-    exp_uni = unicode.length > budget ? (unicode.chars.take(cap).join + "..") : unicode
-    cmd = %{printf '%s\\n%s' '#{ascii}' '#{unicode}' | env COLUMNS=#{cols} #{FZY_PATH} --info=hidden -l 10}
-    @tty = TTYtest.new_terminal(cmd)
+
+    # Without --border the terminal clips long rows
+    @tty = interactive_fzy(input: [ascii, unicode])
     @tty.assert_matches <<~TTY
       >
-      #{exp_ascii}
-      #{exp_uni}
+      LongStringOfTextLongStringOfTextLongStringOfTextLongStringOfTextLongStringOfText
+      ＬｏｎｇＳｔｒｉｎｇＯｆＴｅｘｔＬｏｎｇＳｔｒｉｎｇＯｆＴｅｘｔＬｏｎｇＳｔｒｉ
+    TTY
+
+    # With --border they are truncated to the inner width
+    @tty = interactive_fzy(input: [ascii], args: "--border")
+    @tty.assert_matches <<~TTY
+      ┌#{"─" * 78}┐
+      │ >#{" " * 76}│
+      │ #{ascii[0, 74]}.. │
+      └#{"─" * 78}┘
     TTY
   end
 
   def test_info_default_with_header
-    @tty = interactive_fzy(input: %w[foo bar], args: "--info=default --header=H -l 2")
+    @tty = interactive_fzy(input: %w[foo bar], args: "--info=default --header=H -l 3")
     @tty.assert_matches ">\n2/2\nH\nfoo\nbar"
   end
 
@@ -498,9 +509,30 @@ class FzyTest < Minitest::Test
 
   def test_prompt_info_inline_right
     @tty = TTYtest.new_terminal(
-      %{printf "foo\\nbar\\nbaz" | env COLUMNS=40 #{FZY_PATH} --info=inline-right -l 2}
+      %{printf "foo\\nbar\\nbaz" | #{FZY_PATH} --info=inline-right -l 3},
+      width: 40
     )
-    @tty.assert_matches "> #{' ' * 35}3/3\nfoo\nbar"
+    @tty.assert_matches "> #{' ' * 35}3/3\nfoo\nbar\nbaz"
+  end
+
+  def test_prompt_info_empty_list
+    @tty = interactive_fzy(input: %w[], args: "--info=inline")
+    @tty.assert_matches ">  < 0/0"
+  end
+
+  def test_border_wide_characters
+    @tty = TTYtest.new_terminal(
+      %{printf '#{"日本語" * 20}\\n日本 ok' | #{FZY_PATH} --info=hidden --border -l 3}
+    )
+    @tty.assert_matches <<~TTY
+      ┌#{"─" * 78}┐
+      │ >#{" " * 76}│
+      │ #{"日本語" * 12}日.. │
+      │ 日本 ok#{" " * 70}│
+      └#{"─" * 78}┘
+    TTY
+    @tty.send_keys("日本")
+    @tty.assert_cursor_position(y: 1, x: 8)
   end
 
   def test_show_info
@@ -513,7 +545,7 @@ class FzyTest < Minitest::Test
   end
 
   def test_help
-    @tty = TTYtest.new_terminal(%{#{FZY_PATH} --help})
+    @tty = TTYtest.new_terminal(%{#{FZY_PATH} --help}, width: 100, height: 40)
     @tty.assert_matches <<TTY
 Usage: fzy [OPTION]...
  -l, --lines=LINES        Result lines (default: fill terminal height)

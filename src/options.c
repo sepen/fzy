@@ -142,7 +142,7 @@ static int color_palette_index(const char *buf, int *idx) {
 		const char *name;
 		int idx;
 	} map[] = {
-		{"black", 0}, {"gray", 1}, {"grey", 8}, {"darkgray", 240}, {"darkgrey", 240},
+		{"black", 0}, {"gray", 8}, {"grey", 8}, {"darkgray", 240}, {"darkgrey", 240},
 		{"red", 9}, {"darkred", 88}, {"green", 40}, {"darkgreen", 28},
 		{"yellow", 226}, {"darkyellow", 220}, {"orange", 208}, {"darkorange", 202},
 		{"blue", 21}, {"darkblue", 27}, {"magenta", 5}, {"purple", 129}, {"cyan", 51},
@@ -327,8 +327,10 @@ void options_parse(options_t *options, int argc, char *argv[]) {
 				options->init_search = optarg;
 				break;
 			case 'e':
-				/* BSD getopt: "-e=foo" yields optarg "=foo"; GNU uses "foo". */
-				if (optarg && optarg[0] == '=')
+				/* Accept "-e=foo" as "foo". getopt leaves the "=" in optarg, but only
+				 * drop it when attached to the short option: in "-e =foo" and
+				 * "--show-matches==foo" it is part of the query. */
+				if (optarg[0] == '=' && optarg != argv[optind - 1] && argv[optind - 1][1] != '-')
 					options->filter = optarg + 1;
 				else
 					options->filter = optarg;

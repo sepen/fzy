@@ -18,6 +18,80 @@ static int is_boundary(char c) {
 	return ~c & (1 << 7) || c & (1 << 6);
 }
 
+/*
+ * Terminal columns (0, 1 or 2) of the UTF-8 character at s; its byte length goes to *len.
+ * Uses a table instead of wcwidth() so that it also works when LANG is unset. Malformed
+ * bytes take one column, and the length never runs past the terminating NUL.
+ */
+static unsigned utf8_char_columns(const char *s, size_t *len) {
+	static const struct {
+		unsigned long first, last;
+		unsigned columns;
+	} ranges[] = {
+		{0x0300, 0x036f, 0},   /* combining diacritics */
+		{0x1100, 0x115f, 2},   /* Hangul Jamo */
+		{0x200b, 0x200f, 0},   /* zero width space, joiners, marks */
+		{0x20d0, 0x20ff, 0},   /* combining marks for symbols */
+		{0x231a, 0x231b, 2},   {0x23e9, 0x23ec, 2},   {0x23f0, 0x23f0, 2},
+		{0x23f3, 0x23f3, 2},   {0x25fd, 0x25fe, 2},   {0x2614, 0x2615, 2},
+		{0x2648, 0x2653, 2},   {0x267f, 0x267f, 2},   {0x2693, 0x2693, 2},
+		{0x26a1, 0x26a1, 2},   {0x26aa, 0x26ab, 2},   {0x26bd, 0x26be, 2},
+		{0x26c4, 0x26c5, 2},   {0x26ce, 0x26ce, 2},   {0x26d4, 0x26d4, 2},
+		{0x26ea, 0x26ea, 2},   {0x26f2, 0x26f3, 2},   {0x26f5, 0x26f5, 2},
+		{0x26fa, 0x26fa, 2},   {0x26fd, 0x26fd, 2},   {0x2705, 0x2705, 2},
+		{0x270a, 0x270b, 2},   {0x2728, 0x2728, 2},   {0x274c, 0x274c, 2},
+		{0x274e, 0x274e, 2},   {0x2753, 0x2755, 2},   {0x2757, 0x2757, 2},
+		{0x2795, 0x2797, 2},   {0x27b0, 0x27b0, 2},   {0x27bf, 0x27bf, 2},
+		{0x2b1b, 0x2b1c, 2},   {0x2b50, 0x2b50, 2},   {0x2b55, 0x2b55, 2},
+		{0x2e80, 0x3029, 2},   /* CJK radicals, punctuation */
+		{0x302a, 0x302d, 0},   /* ideographic tone marks */
+		{0x302e, 0x303e, 2},   /* CJK punctuation */
+		{0x3041, 0x3098, 2},   /* Hiragana */
+		{0x3099, 0x309a, 0},   /* combining (semi-)voiced sound marks */
+		{0x309b, 0x4dbf, 2},   /* Katakana, CJK symbols, extension A */
+		{0x4e00, 0xa4cf, 2},   /* CJK ideographs, Yi */
+		{0xa960, 0xa97f, 2},   /* Hangul Jamo extended A */
+		{0xac00, 0xd7a3, 2},   /* Hangul syllables */
+		{0xf900, 0xfaff, 2},   /* CJK compatibility ideographs */
+		{0xfe00, 0xfe0f, 0},   /* variation selectors */
+		{0xfe10, 0xfe19, 2},   /* vertical forms */
+		{0xfe20, 0xfe2f, 0},   /* combining half marks */
+		{0xfe30, 0xfe6f, 2},   /* CJK compatibility and small forms */
+		{0xff01, 0xff60, 2},   /* fullwidth forms */
+		{0xffe0, 0xffe6, 2},   /* fullwidth signs */
+		{0x1f004, 0x1f004, 2}, {0x1f0cf, 0x1f0cf, 2}, {0x1f18e, 0x1f18e, 2},
+		{0x1f191, 0x1f19a, 2}, {0x1f200, 0x1f320, 2}, {0x1f32d, 0x1f335, 2},
+		{0x1f337, 0x1f37c, 2}, {0x1f37e, 0x1f393, 2}, {0x1f3a0, 0x1f3ca, 2},
+		{0x1f3cf, 0x1f3d3, 2}, {0x1f3e0, 0x1f3f0, 2}, {0x1f3f4, 0x1f3f4, 2},
+		{0x1f3f8, 0x1f43e, 2}, {0x1f440, 0x1f440, 2}, {0x1f442, 0x1f4fc, 2},
+		{0x1f4ff, 0x1f53d, 2}, {0x1f54b, 0x1f54e, 2}, {0x1f550, 0x1f567, 2},
+		{0x1f57a, 0x1f57a, 2}, {0x1f595, 0x1f596, 2}, {0x1f5a4, 0x1f5a4, 2},
+		{0x1f5fb, 0x1f64f, 2}, {0x1f680, 0x1f6c5, 2}, {0x1f6cc, 0x1f6cc, 2},
+		{0x1f6d0, 0x1f6d2, 2}, {0x1f6d5, 0x1f6d7, 2}, {0x1f6dc, 0x1f6df, 2},
+		{0x1f6eb, 0x1f6ec, 2}, {0x1f6f4, 0x1f6fc, 2}, {0x1f7e0, 0x1f7eb, 2},
+		{0x1f90c, 0x1f93a, 2}, {0x1f93c, 0x1f945, 2}, {0x1f947, 0x1f9ff, 2},
+		{0x1fa70, 0x1faff, 2},
+		{0x20000, 0x3fffd, 2}, /* CJK extensions B and later */
+	};
+	const unsigned char *u = (const unsigned char *)s;
+	size_t n = u[0] >= 0xf0 ? 4 : u[0] >= 0xe0 ? 3 : u[0] >= 0xc0 ? 2 : 1;
+	unsigned long cp = n == 1 ? u[0] : u[0] & (0xffu >> (n + 1));
+
+	for (size_t i = 1; i < n; i++) {
+		if ((u[i] & 0xc0) != 0x80) {
+			*len = i;
+			return 1;
+		}
+		cp = (cp << 6) | (u[i] & 0x3f);
+	}
+	*len = n;
+	for (size_t i = 0; i < sizeof ranges / sizeof ranges[0] && cp >= ranges[i].first; i++) {
+		if (cp <= ranges[i].last)
+			return ranges[i].columns;
+	}
+	return 1;
+}
+
 /* Terminal columns taken by *s, skipping CSI "\033[ ... @" through "~" (colors, etc.). */
 static size_t tty_str_vis_columns(const char *s) {
 	size_t w = 0;
@@ -43,16 +117,9 @@ static size_t tty_str_vis_columns(const char *s) {
 			i++;
 			continue;
 		}
-		unsigned char c = (unsigned char)s[i];
-		if (c >= 0xf0)
-			i += 4;
-		else if (c >= 0xe0)
-			i += 3;
-		else if (c >= 0xc0)
-			i += 2;
-		else
-			i++;
-		w++;
+		size_t len;
+		w += utf8_char_columns(&s[i], &len);
+		i += len;
 	}
 	return w;
 }
@@ -111,18 +178,12 @@ static size_t tty_str_vis_prefix_bytes(const char *s, size_t maxcol) {
 			i++;
 			continue;
 		}
-		if (w >= maxcol)
+		size_t len;
+		size_t columns = utf8_char_columns(&s[i], &len);
+		if (w + columns > maxcol)
 			return i;
-		unsigned char c = (unsigned char)s[i];
-		size_t adv = 1;
-		if (c >= 0xf0)
-			adv = 4;
-		else if (c >= 0xe0)
-			adv = 3;
-		else if (c >= 0xc0)
-			adv = 2;
-		w++;
-		i += adv;
+		w += columns;
+		i += len;
 	}
 	return i;
 }
@@ -130,11 +191,11 @@ static size_t tty_str_vis_prefix_bytes(const char *s, size_t maxcol) {
 /* Visible width of a choice row (same rules as draw_match: newlines count as one column). */
 static unsigned choice_row_vis_width(const char *choice) {
 	unsigned v = 0;
-	for (size_t i = 0; choice[i] != '\0'; i++) {
-		if (choice[i] == '\n')
-			v++;
-		else if (is_boundary(choice[i]))
-			v++;
+	for (size_t i = 0, len; choice[i] != '\0'; i += len) {
+		if (is_boundary(choice[i]))
+			v += utf8_char_columns(&choice[i], &len);
+		else
+			len = 1; /* stray continuation byte */
 	}
 	return v;
 }
@@ -144,19 +205,18 @@ static size_t choice_row_vis_prefix_cut(const char *choice, unsigned max_vis) {
 	if (max_vis == 0)
 		return 0;
 	unsigned v = 0;
-	for (size_t i = 0; choice[i] != '\0'; i++) {
-		unsigned inc;
-		if (choice[i] == '\n')
-			inc = 1u;
-		else if (is_boundary(choice[i]))
-			inc = 1u;
-		else
-			continue; /* UTF-8 continuation: counts with leading byte */
-		if (v + inc > max_vis)
-			return i;
-		v += inc;
+	size_t i = 0;
+	for (size_t len; choice[i] != '\0'; i += len) {
+		if (!is_boundary(choice[i])) {
+			len = 1; /* stray continuation byte */
+			continue;
+		}
+		unsigned columns = utf8_char_columns(&choice[i], &len);
+		if (v + columns > max_vis)
+			break;
+		v += columns;
 	}
-	return strlen(choice);
+	return i;
 }
 
 static void restore_after_info_color(tty_t *tty, const options_t *opt) {
@@ -173,12 +233,12 @@ static void restore_after_info_color(tty_t *tty, const options_t *opt) {
 static void print_prompt_info_suffix(tty_t *tty, const options_t *options, const choices_t *choices) {
 	if (options->info_mode != FZY_INFO_INLINE)
 		return;
-	unsigned long total = choices->size ? (unsigned long)choices->size : 1UL;
 	if (options->color_sgr_info[0]) {
 		fputs(options->color_sgr_info, tty->fout);
 		tty_invalidate_fg(tty);
 	}
-	tty_printf(tty, " < %lu/%lu", (unsigned long)choices->available, total);
+	tty_printf(tty, " < %lu/%lu", (unsigned long)choices->available,
+		   (unsigned long)choices->size);
 	if (options->color_sgr_info[0])
 		restore_after_info_color(tty, options);
 }
@@ -478,9 +538,13 @@ static void draw_match(tty_interface_t *state, const char *choice, int selected,
 
 	tty_setnowrap(tty);
 	for (size_t i = 0, p = 0; i < cut && choice[i] != '\0'; i++) {
-		if (positions[p] == i) {
-			tty_setfg(tty, TTY_COLOR_HIGHLIGHT);
+		int highlight = positions[p] == i;
+		if (highlight)
 			p++;
+		if (!is_boundary(choice[i])) {
+			/* Never put an escape sequence in the middle of a UTF-8 character. */
+		} else if (highlight) {
+			tty_setfg(tty, TTY_COLOR_HIGHLIGHT);
 		} else {
 			if (selected && (options->color_sgr_cursorline_bg[0] || options->color_sgr_cursorline_fg[0])) {
 				if (options->color_sgr_cursorline_fg[0])
@@ -498,8 +562,10 @@ static void draw_match(tty_interface_t *state, const char *choice, int selected,
 		} else {
 			tty_printf(tty, "%c", choice[i]);
 		}
-		if (is_boundary(choice[i]))
-			col++;
+		if (is_boundary(choice[i])) {
+			size_t len;
+			col += (int)utf8_char_columns(&choice[i], &len);
+		}
 	}
 	if (ellipsis) {
 		if (selected && (options->color_sgr_cursorline_bg[0] || options->color_sgr_cursorline_fg[0])) {
@@ -521,7 +587,6 @@ static void draw_match(tty_interface_t *state, const char *choice, int selected,
 		else if (budget_choice == 1u)
 			col += 1;
 	}
-	tty_setwrap(tty);
 
 	/* Extend cursorline through the full inner width (up to right padding / border). */
 	unsigned fill_end;
@@ -546,6 +611,8 @@ static void draw_match(tty_interface_t *state, const char *choice, int selected,
 				tty_putc(tty, ' ');
 		}
 	}
+	/* Only wrap again after the fill, so a misjudged width cannot spill onto the next row. */
+	tty_setwrap(tty);
 
 	tty_setnormal(tty);
 	if (options->color_sgr_bg[0])
@@ -583,9 +650,9 @@ static void draw_match_stats_line(tty_t *tty, const options_t *options, const ch
 
 static void print_prompt_info_inline_right(tty_t *tty, const options_t *options,
 					   const choices_t *choices, const char *query, int bordered) {
-	unsigned long total = choices->size ? (unsigned long)choices->size : 1UL;
 	char buf[40];
-	int n = snprintf(buf, sizeof buf, "%lu/%lu", (unsigned long)choices->available, total);
+	int n = snprintf(buf, sizeof buf, "%lu/%lu", (unsigned long)choices->available,
+			 (unsigned long)choices->size);
 	if (n <= 0 || n >= (int)sizeof buf)
 		return;
 	size_t W = tty_getwidth(tty);
